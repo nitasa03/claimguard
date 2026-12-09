@@ -76,3 +76,32 @@ def test_parents_are_built_before_children():
 def test_word_match_ignores_longer_names():
     assert not _has_word("model", "SELECT model_year FROM t")
     assert _has_word("model", "SELECT model, model_year FROM t")
+
+
+# --- PII: contract columns with pii: true must never reach silver in clear text --------
+
+PII = [(t, c["name"]) for t, spec in sorted(CONTRACT["tables"].items())
+       for c in spec["columns"] if c["pii"]]
+
+
+@pytest.mark.parametrize(("table", "column"), PII)
+def test_pii_column_is_hashed_or_generalized_in_silver(table, column):
+    lines = [ln for ln in _select_block(table).splitlines()
+             if re.search(rf"\bAS {re.escape(column)}\b", ln)]
+    assert len(lines) == 1, f"{table}.{column}: expected one '... AS {column}' line"
+    assert "pii_hash(" in lines[0] or "DATE_TRUNC(" in lines[0], f"{table}.{column} not masked"
+
+
+@pytest.mark.parametrize("table", sorted({t for t, _ in PII}))
+def test_quarantine_raw_record_hashes_pii(table):
+    block = _check_block(table)
+    assert "TO_JSON_STRING(b)" not in block, f"{table}: raw_record copies the raw row"
+    for t, column in PII:
+        if t == table:
+            assert f"pii_hash(b.{column}, pepper) AS {column}" in block, f"{table}.{column}"
+
+
+def test_pii_key_is_a_query_parameter_not_in_the_sql():
+    assert "DECLARE pepper STRING DEFAULT @pepper;" in SQL
+    assert "ASSERT LENGTH(pepper) >= 32" in SQL
+    assert not re.search(r"'[0-9a-fA-F]{32,}'", SQL), "a key-like literal is in the SQL"

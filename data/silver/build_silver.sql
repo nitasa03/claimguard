@@ -4,7 +4,9 @@
 -- Same rules as data/validation/validate.py. Parents are built before children,
 -- so foreign keys are checked against the parent's silver (valid) rows.
 -- Per table: bronze rows = silver rows + quarantined rows (see reconcile.sql).
--- Run: bq query --use_legacy_sql=false < data/silver/build_silver.sql
+-- Run (the PII key comes from the environment, never from the repo):
+--   bq query --use_legacy_sql=false \
+--     --parameter="pepper:STRING:$CLAIMGUARD_PII_PEPPER" < data/silver/build_silver.sql
 --
 -- Notes:
 -- * Duplicate primary keys: the row from the newest file wins (path sorts by
@@ -12,8 +14,17 @@
 --   validate.py keeps the first row instead; this only matters for duplicates.
 -- * SAFE_ functions are used everywhere: BigQuery does not promise the order in
 --   which it evaluates conditions, so a bad value must return NULL, not fail the run.
+-- * PII (contract pii: true) never reaches silver in clear text. Matching columns
+--   are replaced by a keyed hash: SHA-256 of a secret key (@pepper) plus the
+--   normalized value. Equal values give equal hashes, so ring links still work,
+--   but values cannot be looked up without the key. date_of_birth keeps only the
+--   year (1 January). Quarantine raw_record holds hashes in place of PII too.
+--   Proof query: data/silver/pii_check.sql.
 -- * Tables are rebuilt one by one. If the run fails midway, re-run the whole
 --   script; it gives the same result every time.
+
+DECLARE pepper STRING DEFAULT @pepper;
+ASSERT LENGTH(pepper) >= 32 AS 'PII key (@pepper) missing or shorter than 32 characters';
 
 -- ---------------------------------------------------------------------------------
 -- Helpers: TRUE when a text value can be read as the contract type.
@@ -29,6 +40,8 @@ CREATE TEMP FUNCTION is_dec(x STRING, p INT64, s INT64) AS (
   AND LENGTH(IFNULL(REGEXP_EXTRACT(x, r'\.(\d*)$'), '')) <= s
   AND LENGTH(LTRIM(REGEXP_REPLACE(x, r'\D', ''), '0')) <= p);
 CREATE TEMP FUNCTION is_bool(x STRING) AS (x IN ('true', 'false'));
+-- Keyed hash for PII: 64 hex characters; NULL stays NULL.
+CREATE TEMP FUNCTION pii_hash(v STRING, k STRING) AS (TO_HEX(SHA256(CONCAT(k, '|', v))));
 CREATE TEMP FUNCTION ingest_day(f STRING) AS (
   SAFE.PARSE_DATE('%Y-%m-%d', REGEXP_EXTRACT(f, r'ingest_date=(\d{4}-\d{2}-\d{2})')));
 
@@ -76,7 +89,9 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY vendor_id
 -- =================================================================================
 CREATE TEMP TABLE chk_vehicles AS
 SELECT
-  b.*, b._FILE_NAME AS source_file, TO_JSON_STRING(b) AS raw_record,
+  b.*, b._FILE_NAME AS source_file, TO_JSON_STRING(STRUCT(
+    b.vehicle_id AS vehicle_id, pii_hash(b.vin, pepper) AS vin, b.make AS make,
+    b.model AS model, b.model_year AS model_year)) AS raw_record,
   ARRAY_TO_STRING([
     IF(vehicle_id IS NULL, 'vehicle_id: null', NULL),
     IF(NOT REGEXP_CONTAINS(vehicle_id, r'^VEH-[0-9]{8}$'), 'vehicle_id: pattern', NULL),
@@ -94,7 +109,9 @@ CREATE OR REPLACE TABLE claimguard_silver.vehicles
 OPTIONS (labels = [('environment', 'dev'), ('cost_center', 'platform'),
                    ('team', 'engineering'), ('application', 'claimguard')]) AS
 SELECT
-  vehicle_id, vin, make, model, SAFE_CAST(model_year AS INT64) AS model_year,
+  vehicle_id,
+  pii_hash(UPPER(vin), pepper) AS vin,                     -- PII: keyed hash
+  make, model, SAFE_CAST(model_year AS INT64) AS model_year,
   source_file, ingest_day(source_file) AS ingest_date
 FROM chk_vehicles
 WHERE reasons = ''
@@ -106,7 +123,11 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY vehicle_id
 -- =================================================================================
 CREATE TEMP TABLE chk_claimants AS
 SELECT
-  b.*, b._FILE_NAME AS source_file, TO_JSON_STRING(b) AS raw_record,
+  b.*, b._FILE_NAME AS source_file, TO_JSON_STRING(STRUCT(
+    b.claimant_id AS claimant_id, pii_hash(b.full_name, pepper) AS full_name,
+    pii_hash(b.date_of_birth, pepper) AS date_of_birth, pii_hash(b.phone, pepper) AS phone,
+    pii_hash(b.email, pepper) AS email, pii_hash(b.street_address, pepper) AS street_address,
+    b.city AS city, pii_hash(b.postal_code, pepper) AS postal_code)) AS raw_record,
   ARRAY_TO_STRING([
     IF(claimant_id IS NULL, 'claimant_id: null', NULL),
     IF(NOT REGEXP_CONTAINS(claimant_id, r'^CLT-[0-9]{8}$'), 'claimant_id: pattern', NULL),
@@ -127,10 +148,18 @@ CREATE OR REPLACE TABLE claimguard_silver.claimants
 OPTIONS (labels = [('environment', 'dev'), ('cost_center', 'platform'),
                    ('team', 'engineering'), ('application', 'claimguard')]) AS
 SELECT
-  claimant_id, full_name, SAFE.PARSE_DATE('%Y-%m-%d', date_of_birth) AS date_of_birth,
-  NULLIF(REGEXP_REPLACE(phone, r'\D', ''), '') AS phone,   -- digits only, for matching
-  NULLIF(LOWER(TRIM(email)), '') AS email,                 -- one spelling per address
-  street_address, city, postal_code,
+  claimant_id,
+  -- PII: normalize first (so equal values match), then keyed hash.
+  pii_hash(TRIM(full_name), pepper) AS full_name,
+  DATE_TRUNC(SAFE.PARSE_DATE('%Y-%m-%d', date_of_birth), YEAR) AS date_of_birth,  -- year only
+  pii_hash(NULLIF(REGEXP_REPLACE(phone, r'\D', ''), ''), pepper) AS phone,
+  pii_hash(NULLIF(LOWER(TRIM(email)), ''), pepper) AS email,
+  pii_hash(UPPER(TRIM(street_address)), pepper) AS street_address,
+  city,
+  pii_hash(REPLACE(postal_code, ' ', ''), pepper) AS postal_code,
+  LEFT(postal_code, 3) AS postal_fsa,                      -- area only (first 3 characters)
+  pii_hash(CONCAT(UPPER(TRIM(street_address)), '|', UPPER(TRIM(city)), '|',
+                  REPLACE(postal_code, ' ', '')), pepper) AS address_key,  -- for ring links
   source_file, ingest_day(source_file) AS ingest_date
 FROM chk_claimants
 WHERE reasons = ''
