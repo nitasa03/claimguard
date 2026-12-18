@@ -1,0 +1,26 @@
+# Ring detection parameters (issue #24, scenario S2). Read by data/graph/detect_rings.py.
+# Change one value at a time, re-run the evaluation, and compare precision and recall.
+version: "1.0.0"
+
+vendor_link_types: [tow, repair_shop, clinic]
+identity_link_types: [phone, address]
+
+# Vendor evidence: two claims from different claimants are linked when they share at
+# least this many non-hub vendors and were reported within window_days of each other.
+min_shared_vendors: 2
+window_days: 90
+
+# Identity evidence: two claims from different claimants that share a phone or an
+# address are linked when reported within identity_window_days of each other.
+identity_window_days: 180
+
+# Hubs get weight 0 (they never create links).
+# A vendor is a hub above hub_factor x the median distinct claimants of its type.
+hub_factor: 5
+# A phone or address shared by more than this many claimants is treated as a hub
+# (for example a large apartment building or a shared office line).
+identity_max_claimants: 20
+
+# Cluster sizes, in claims.
+min_ring_size: 3     # smaller groups are dropped
+size_cap: 50         # larger groups are flagged as oversized, not scored as one ring
