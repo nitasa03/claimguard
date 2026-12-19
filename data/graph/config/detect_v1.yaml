@@ -1,6 +1,14 @@
 # Ring detection parameters (issue #24, scenario S2). Read by data/graph/detect_rings.py.
 # Change one value at a time, re-run the evaluation, and compare precision and recall.
-version: "1.1.0"   # 1.1.0: window_days 90 -> 120 (claims are reported up to 30 days after loss)
+version: "1.2.0"
+# History (people-graded results on the 2026-01-01 graph):
+#   1.0.0  window_days 90   precision 0.692  recall 0.948
+#   1.1.0  window_days 120  precision 0.643  recall 0.948  (no recall gain; more coincidences)
+#   1.2.0  window_days 90 again
+# Known limit: a staged-collision member who shares only the tow vendor (not the repair
+# shop) is not linked, so some size-3 rings drop below min_ring_size (7 of 77 missed).
+# Attaching on the tow vendor alone was measured and rejected: 36 to 52 honest claims used
+# the same tow vendor in each missed ring's window.
 
 vendor_link_types: [tow, repair_shop, clinic]
 identity_link_types: [phone, address]
@@ -8,7 +16,7 @@ identity_link_types: [phone, address]
 # Vendor evidence: two claims from different claimants are linked when they share at
 # least this many non-hub vendors and were reported within window_days of each other.
 min_shared_vendors: 2
-window_days: 120
+window_days: 90
 
 # Identity evidence: two claims from different claimants that share a phone or an
 # address are linked when reported within identity_window_days of each other.
