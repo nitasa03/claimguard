@@ -124,9 +124,13 @@ def test_jaccard():
     assert jaccard(set(), set()) == 0.0
 
 
-def test_evaluate_counts_precision_recall_by_size_and_decoys():
-    planted = ([{"ring_id": "P1", "ring_size": "3", "claim_id": c} for c in "ABC"]
-               + [{"ring_id": "P2", "ring_size": "5", "claim_id": c} for c in "DEFGH"])
+def _planted(ring_id: str, size: str, claims: str, ring_type: str = "staged_collision"):
+    return [{"ring_id": ring_id, "ring_size": size, "ring_type": ring_type, "claim_id": c,
+             "claimant_id": f"p{c}"} for c in claims]
+
+
+def test_evaluate_counts_precision_recall_by_size_type_and_decoys():
+    planted = _planted("P1", "3", "ABC") + _planted("P2", "5", "DEFGH", "shared_identity")
     rings = [{"ring_id": r, "oversized": "False"} for r in ("D1", "D2", "D3")]
     members = ([{"ring_id": "D1", "claim_id": c, "claimant_id": f"p{c}"} for c in "ABCZ"]
                + [{"ring_id": "D2", "claim_id": c, "claimant_id": f"p{c}"} for c in "DE"]
@@ -136,9 +140,24 @@ def test_evaluate_counts_precision_recall_by_size_and_decoys():
               {"decoy_type": "shared_household", "link_type": "address", "link_id": "h",
                "claimant_id": "home", "claim_id": ""}]
     report = evaluate(rings, members, [("tow", "T9")], planted, decoys)
+    assert report["graded_by"] == "people"
     assert report["rings_matched"] == 1  # D1 matches P1 (3 of 4); D2 too small for P2
     assert report["precision"] == pytest.approx(1 / 3, abs=0.001)
     assert report["recall_by_size"]["3"]["recall"] == 1.0
     assert report["recall_by_size"]["5"]["recall"] == 0.0
+    assert report["recall_by_type"]["staged_collision"]["recall"] == 1.0
     assert report["hub_vendors_ignored"] == 1
     assert report["false_rings_touching_households"] == 1
+
+
+def test_right_people_with_their_other_claims_count_as_found():
+    planted = _planted("P1", "3", "ABC", "shared_identity")
+    # The detected ring holds the same three people, plus four more claims of theirs.
+    members = [{"ring_id": "D1", "claim_id": c, "claimant_id": f"p{c}"} for c in "ABC"]
+    members += [{"ring_id": "D1", "claim_id": "A2", "claimant_id": "pA"},
+                {"ring_id": "D1", "claim_id": "B2", "claimant_id": "pB"},
+                {"ring_id": "D1", "claim_id": "C2", "claimant_id": "pC"},
+                {"ring_id": "D1", "claim_id": "C3", "claimant_id": "pC"}]
+    report = evaluate([{"ring_id": "D1", "oversized": "False"}], members, [], planted, [])
+    assert report["recall"] == 1.0 and report["precision"] == 1.0  # same people
+    assert report["by_claims"]["recall"] == 0.0  # by claims: 3 of 7, below 0.5

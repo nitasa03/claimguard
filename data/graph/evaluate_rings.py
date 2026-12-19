@@ -1,9 +1,10 @@
 """Grade detected rings against the planted truth (issue #24, AT-S2-1 and AT-S2-5).
 
-A detected ring matches a planted ring when their claim sets have Jaccard similarity of
-at least `match_threshold` (shared claims / all claims in either). Reports precision over
-scored rings, recall by planted ring size, whether the planted hub vendor was treated as a
-hub, and how many unmatched rings touch the honest household decoys.
+A detected ring matches a planted ring when their sets of people (claimants) have Jaccard
+similarity of at least `match_threshold` (shared / all in either). Reports precision over
+scored rings, recall by planted ring size and type, the same grades by claims for
+comparison, whether the planted hub vendor was treated as a hub, and how many unmatched
+rings touch the honest household decoys.
 The planted truth is read from local files only; it is never loaded into the warehouse.
 
 Usage:
@@ -31,55 +32,87 @@ def jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b) if a | b else 0.0
 
 
+def _match(detected: dict[str, set[str]], truth: dict[str, set[str]],
+           threshold: float) -> tuple[set[str], set[str]]:
+    """Detected rings that match a planted ring, and planted rings that were found."""
+    ring_of: dict[str, set[str]] = defaultdict(set)
+    for rid, items in truth.items():
+        for item in items:
+            ring_of[item].add(rid)
+    matched, found = set(), set()
+    for rid, items in sorted(detected.items()):
+        for truth_id in sorted(set().union(*(ring_of[i] for i in items if i in ring_of))):
+            if jaccard(items, truth[truth_id]) >= threshold:
+                matched.add(rid)
+                found.add(truth_id)
+    return matched, found
+
+
+def _summary(detected: dict, truth: dict, matched: set[str], found: set[str]) -> dict:
+    return {
+        "rings_matched": len(matched),
+        "precision": round(len(matched) / len(detected), 3) if detected else 0.0,
+        "planted_found": len(found),
+        "recall": round(len(found) / len(truth), 3) if truth else 0.0,
+    }
+
+
+def _recall_by(group: dict[str, str], found: set[str]) -> dict:
+    out = {}
+    for key in sorted(set(group.values()), key=lambda k: (len(k), k)):  # 3, 5, 10
+        ids = [rid for rid, g in group.items() if g == key]
+        hit = sum(1 for rid in ids if rid in found)
+        out[key] = {"planted": len(ids), "found": hit, "recall": round(hit / len(ids), 3)}
+    return out
+
+
 def evaluate(rings: list[dict], members: list[dict], hubs: list[tuple[str, str]],
              planted: list[dict], decoys: list[dict],
              threshold: float = MATCH_THRESHOLD) -> dict:
+    """Grade by people (claimants) first; claim-level grades are kept for transparency.
+
+    A ring is a group of people acting together. Shared-identity evidence cannot tell a
+    member's ring claim from their other claims (both carry the same phone or address),
+    so a detected ring holding the right people plus their other claims counts as found.
+    """
     scored = {r["ring_id"] for r in rings if str(r["oversized"]) not in ("True", "true")}
-    detected: dict[str, set[str]] = defaultdict(set)
-    claimants_of: dict[str, set[str]] = defaultdict(set)
+    det_claims: dict[str, set[str]] = defaultdict(set)
+    det_people: dict[str, set[str]] = defaultdict(set)
     for m in members:
         if m["ring_id"] in scored:
-            detected[m["ring_id"]].add(m["claim_id"])
-            claimants_of[m["ring_id"]].add(m["claimant_id"])
+            det_claims[m["ring_id"]].add(m["claim_id"])
+            det_people[m["ring_id"]].add(m["claimant_id"])
 
-    truth: dict[str, set[str]] = defaultdict(set)
-    size: dict[str, int] = {}
+    true_claims: dict[str, set[str]] = defaultdict(set)
+    true_people: dict[str, set[str]] = defaultdict(set)
+    size: dict[str, str] = {}
+    ring_type: dict[str, str] = {}
     for row in planted:
-        truth[row["ring_id"]].add(row["claim_id"])
-        size[row["ring_id"]] = int(row["ring_size"])
-    ring_of = {c: rid for rid, claims in truth.items() for c in claims}
+        true_claims[row["ring_id"]].add(row["claim_id"])
+        true_people[row["ring_id"]].add(row["claimant_id"])
+        size[row["ring_id"]] = str(row["ring_size"])
+        ring_type[row["ring_id"]] = row.get("ring_type", "unknown")
 
-    matched_detected, found = set(), set()
-    for rid, claims in sorted(detected.items()):
-        for truth_id in sorted({ring_of[c] for c in claims if c in ring_of}):
-            if jaccard(claims, truth[truth_id]) >= threshold:
-                matched_detected.add(rid)
-                found.add(truth_id)
-
-    recall_by_size = {}
-    for s in sorted(set(size.values())):
-        ids = [rid for rid, n in size.items() if n == s]
-        hit = sum(1 for rid in ids if rid in found)
-        recall_by_size[str(s)] = {"planted": len(ids), "found": hit,
-                                  "recall": round(hit / len(ids), 3)}
+    matched, found = _match(det_people, true_people, threshold)
+    c_matched, c_found = _match(det_claims, true_claims, threshold)
 
     hub_vendors = {(d["link_type"].removesuffix("_vendor"), d["link_id"])
                    for d in decoys if d["decoy_type"] == "hub_vendor"}
     household = {d["claimant_id"] for d in decoys if d["decoy_type"] == "shared_household"}
-    unmatched = [rid for rid in detected if rid not in matched_detected]
+    unmatched = [rid for rid in det_people if rid not in matched]
     return {
         "match_threshold": threshold,
-        "rings_scored": len(detected),
-        "rings_matched": len(matched_detected),
-        "precision": round(len(matched_detected) / len(detected), 3) if detected else 0.0,
-        "planted_rings": len(truth),
-        "planted_found": len(found),
-        "recall": round(len(found) / len(truth), 3) if truth else 0.0,
-        "recall_by_size": recall_by_size,
+        "graded_by": "people",
+        "rings_scored": len(det_people),
+        **_summary(det_people, true_people, matched, found),
+        "planted_rings": len(true_people),
+        "recall_by_size": _recall_by(size, found),
+        "recall_by_type": _recall_by(ring_type, found),
+        "by_claims": _summary(det_claims, true_claims, c_matched, c_found),
         "hub_vendors_planted": len(hub_vendors),
         "hub_vendors_ignored": len(hub_vendors & set(hubs)),
         "false_rings_touching_households": sum(
-            1 for rid in unmatched if claimants_of[rid] & household),
+            1 for rid in unmatched if det_people[rid] & household),
     }
 
 
@@ -93,12 +126,16 @@ def main() -> None:
                       hubs, _read(a.truth / "planted_rings.csv"),
                       _read(a.truth / "planted_decoys.csv"))
     (a.detected / "evaluation.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(f"graded by people (claimants), match = Jaccard >= {report['match_threshold']}")
     print(f"precision {report['precision']} ({report['rings_matched']} of "
           f"{report['rings_scored']} scored rings match a planted ring)")
     print(f"recall    {report['recall']} ({report['planted_found']} of "
           f"{report['planted_rings']} planted rings found)")
-    for s, r in report["recall_by_size"].items():
-        print(f"  size {s:>2}: {r['found']:>3} of {r['planted']:>3}  recall {r['recall']}")
+    for group in ("recall_by_size", "recall_by_type"):
+        for key, r in report[group].items():
+            print(f"  {key:>16}: {r['found']:>3} of {r['planted']:>3}  recall {r['recall']}")
+    c = report["by_claims"]
+    print(f"graded by claims (for comparison): precision {c['precision']} recall {c['recall']}")
     print(f"planted hub vendors ignored: {report['hub_vendors_ignored']} of "
           f"{report['hub_vendors_planted']}")
     print(f"false rings touching household decoys: "
