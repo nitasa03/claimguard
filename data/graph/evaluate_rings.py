@@ -2,7 +2,8 @@
 
 A detected ring matches a planted ring when their sets of people (claimants) have Jaccard
 similarity of at least `match_threshold` (shared / all in either). Reports precision over
-scored rings, recall by planted ring size and type, the same grades by claims for
+scored rings, precision in the top 25, 50 and 100 by ring_score (how far an investigator
+works down the list), recall by planted ring size and type, the same grades by claims for
 comparison, whether the planted hub vendor was treated as a hub, and how many unmatched
 rings touch the honest household decoys.
 The planted truth is read from local files only; it is never loaded into the warehouse.
@@ -21,6 +22,7 @@ from collections import defaultdict
 from pathlib import Path
 
 MATCH_THRESHOLD = 0.5
+TOP_N = (25, 50, 100)  # how far down the list an investigator might work
 
 
 def _read(path: Path) -> list[dict]:
@@ -100,6 +102,11 @@ def evaluate(rings: list[dict], members: list[dict], hubs: list[tuple[str, str]]
                    for d in decoys if d["decoy_type"] == "hub_vendor"}
     household = {d["claimant_id"] for d in decoys if d["decoy_type"] == "shared_household"}
     unmatched = [rid for rid in det_people if rid not in matched]
+    ranked = [r["ring_id"] for r in sorted(
+        (r for r in rings if r["ring_id"] in det_people),
+        key=lambda r: (-float(r.get("ring_score") or 0), r["ring_id"]))]
+    precision_at = {str(n): round(sum(1 for rid in ranked[:n] if rid in matched) / n, 3)
+                    for n in TOP_N if len(ranked) >= n}
     return {
         "match_threshold": threshold,
         "graded_by": "people",
@@ -108,6 +115,7 @@ def evaluate(rings: list[dict], members: list[dict], hubs: list[tuple[str, str]]
         "planted_rings": len(true_people),
         "recall_by_size": _recall_by(size, found),
         "recall_by_type": _recall_by(ring_type, found),
+        "precision_at": precision_at,
         "by_claims": _summary(det_claims, true_claims, c_matched, c_found),
         "hub_vendors_planted": len(hub_vendors),
         "hub_vendors_ignored": len(hub_vendors & set(hubs)),
@@ -134,6 +142,8 @@ def main() -> None:
     for group in ("recall_by_size", "recall_by_type"):
         for key, r in report[group].items():
             print(f"  {key:>16}: {r['found']:>3} of {r['planted']:>3}  recall {r['recall']}")
+    for n, value in report["precision_at"].items():
+        print(f"  precision in the top {n:>3} by ring_score: {value}")
     c = report["by_claims"]
     print(f"graded by claims (for comparison): precision {c['precision']} recall {c['recall']}")
     print(f"planted hub vendors ignored: {report['hub_vendors_ignored']} of "

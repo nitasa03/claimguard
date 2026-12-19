@@ -9,7 +9,10 @@ claimant_id, report_datetime). Steps:
      within a time window. Every link keeps its evidence: entity and type (AT-S2-2).
   3. Connected components (networkx). Groups below `min_ring_size` are dropped; groups
      above `size_cap` are flagged as oversized and not scored as one ring (AT-S2-4).
-  4. A simple, explainable score per ring.
+  4. An explainable score per ring: evidence strength (sum of the configured weights of
+     its link types, capped at 1) x density x a size factor that grows with claimants.
+     Weak groups (address only: often families; tow + repair only: sometimes chance)
+     sink below strong ones (a shared phone; three shared businesses).
 No randomness: the same edges and config give the same output (AT-S2-6).
 
 Usage:
@@ -136,6 +139,14 @@ def build_claim_graph(edges: list[Edge], hubs: set[tuple[str, str]], cfg: dict) 
 
 # --- 3 and 4. clusters and scores ----------------------------------------------------
 
+def ring_score(link_types: list[str], density: float, claimants: int, cfg: dict) -> float:
+    """0 to 1. Strength of the evidence x how tightly linked x how many people."""
+    weights = cfg["link_weights"]
+    strength = min(1.0, sum(weights[lt] for lt in link_types))
+    size = 0.5 + 0.5 * min(claimants, 10) / 10
+    return round(strength * density * size, 3)
+
+
 def detect(edges: list[Edge], cfg: dict) -> dict:
     """Return rings, members and evidence rows, plus the hubs that were ignored."""
     hubs = find_hubs(edges, cfg)
@@ -157,8 +168,7 @@ def detect(edges: list[Edge], cfg: dict) -> dict:
         density = round(sub.number_of_edges() / pairs, 3)
         link_types = sorted({lt for _, _, lt, _ in links})
         claimant_count = len({info[c].claimant_id for c in claims})
-        score = 0.0 if oversized else round(
-            density * (1 + 0.5 * (len(link_types) - 1)) * min(claimant_count, 10) / 10, 3)
+        score = 0.0 if oversized else ring_score(link_types, density, claimant_count, cfg)
         rings.append({
             "ring_id": ring_id, "claims": len(claims), "claimants": claimant_count,
             "entities": len({(lt, ent) for _, _, lt, ent in links}),

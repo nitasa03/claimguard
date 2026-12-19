@@ -161,3 +161,26 @@ def test_right_people_with_their_other_claims_count_as_found():
     report = evaluate([{"ring_id": "D1", "oversized": "False"}], members, [], planted, [])
     assert report["recall"] == 1.0 and report["precision"] == 1.0  # same people
     assert report["by_claims"]["recall"] == 0.0  # by claims: 3 of 7, below 0.5
+
+
+def test_strong_evidence_outranks_weak_evidence():
+    edges = background()
+    for i in range(3):  # three strangers sharing a phone
+        edges += claim(f"P{i}", f"PP{i}", i, phone="PHONE_X")
+    for i in range(3):  # a family of three sharing an address
+        edges += claim(f"F{i}", f"FP{i}", 100 + i, address="HOME_Y")
+    result = detect(edges, CFG)
+    scores = {r["ring_id"]: r["ring_score"] for r in result["rings"]}
+    assert scores["RING-P0"] > scores["RING-F0"] > 0
+
+
+def test_precision_at_top_n_counts_only_the_highest_scores():
+    planted = _planted("P1", "3", "ABC")
+    rings = [{"ring_id": f"D{i:03d}", "oversized": "False", "ring_score": "0.1"}
+             for i in range(30)]
+    rings[0]["ring_score"] = "0.9"  # the real ring is ranked first
+    members = [{"ring_id": "D000", "claim_id": c, "claimant_id": f"p{c}"} for c in "ABC"]
+    members += [{"ring_id": f"D{i:03d}", "claim_id": f"X{i}", "claimant_id": f"x{i}"}
+                for i in range(1, 30)]
+    report = evaluate(rings, members, [], planted, [])
+    assert report["precision_at"] == {"25": 0.04}  # 1 of the top 25; fewer than 50 rings
