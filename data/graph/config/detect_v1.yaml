@@ -1,6 +1,6 @@
 # Ring detection parameters (issue #24, scenario S2). Read by data/graph/detect_rings.py.
 # Change one value at a time, re-run the evaluation, and compare precision and recall.
-version: "1.0.0"
+version: "1.1.0"   # 1.1.0: window_days 90 -> 120 (claims are reported up to 30 days after loss)
 
 vendor_link_types: [tow, repair_shop, clinic]
 identity_link_types: [phone, address]
@@ -8,7 +8,7 @@ identity_link_types: [phone, address]
 # Vendor evidence: two claims from different claimants are linked when they share at
 # least this many non-hub vendors and were reported within window_days of each other.
 min_shared_vendors: 2
-window_days: 90
+window_days: 120
 
 # Identity evidence: two claims from different claimants that share a phone or an
 # address are linked when reported within identity_window_days of each other.
